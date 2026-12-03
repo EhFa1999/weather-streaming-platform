@@ -1,0 +1,22 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Application metrics: API calls, retries, records produced, latencies, JVM
+  - job_name: weather-producer
+    scrape_interval: 5s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["weather-producer:8089"]
+
+  # Broker metrics: throughput, partitions, offsets, health
+  - job_name: redpanda
+    scrape_interval: 10s
+    metrics_path: /public_metrics
+    static_configs:
+      - targets: ["redpanda:9644"]
+
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

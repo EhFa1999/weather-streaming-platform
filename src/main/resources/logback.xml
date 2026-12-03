@@ -1,0 +1,17 @@
+<configuration>
+  <!-- LOG_FORMAT=JSON (default, structured) or PLAIN; LOG_LEVEL=INFO|DEBUG|...; KAFKA_LOG_LEVEL=WARN -->
+  <appender name="JSON" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder class="net.logstash.logback.encoder.LogstashEncoder"/>
+  </appender>
+  <appender name="PLAIN" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger{20} - %msg%n</pattern>
+    </encoder>
+  </appender>
+
+  <logger name="org.apache.kafka" level="${KAFKA_LOG_LEVEL:-WARN}"/>
+
+  <root level="${LOG_LEVEL:-INFO}">
+    <appender-ref ref="${LOG_FORMAT:-JSON}"/>
+  </root>
+</configuration>

@@ -1,0 +1,175 @@
+# Weather Streaming Platform - Phase 1
+#   docker compose up -d      start everything
+#   docker compose down       stop (data volumes are kept)
+#   docker compose down -v    stop and wipe all data
+#
+# From the host:           Kafka localhost:19092 | Schema Registry http://localhost:18081
+# From other containers:   Kafka redpanda:9092   | Schema Registry http://redpanda:8081
+#   (attach a future Flink cluster to the `weather-net` network)
+
+name: weather-streaming
+
+services:
+  redpanda:
+    image: redpandadata/redpanda:v24.3.1
+    container_name: redpanda
+    command:
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr internal://redpanda:9092,external://localhost:19092
+      - --schema-registry-addr internal://0.0.0.0:8081,external://0.0.0.0:18081
+      - --rpc-addr redpanda:33145
+      - --advertise-rpc-addr redpanda:33145
+      - --mode dev-container
+      - --smp 1
+      - --memory 1G
+      - --default-log-level=info
+    ports:
+      - "19092:19092"   # Kafka API for clients on the host
+      - "18081:18081"   # Schema Registry for clients on the host
+      - "9644:9644"     # Admin API + Prometheus metrics
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    networks: [weather-net]
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -E 'Healthy:.+true' || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 2G
+    restart: unless-stopped
+
+  console:
+    image: redpandadata/console:v2.8.0
+    container_name: redpanda-console
+    environment:
+      CONFIG_FILEPATH: /etc/console/config.yml
+    volumes:
+      - ./redpanda-console/config.yml:/etc/console/config.yml:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    networks: [weather-net]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    restart: unless-stopped
+
+  weather-producer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: weather-producer:0.1.0
+    container_name: weather-producer
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
+      POLL_INTERVAL_MS: ${POLL_INTERVAL_MS:-300000}
+      PUBLISH_INTERVAL_MS: ${PUBLISH_INTERVAL_MS:-200}
+      DEDUPLICATE_UNCHANGED: ${DEDUPLICATE_UNCHANGED:-true}
+      WEATHER_CITIES: ${WEATHER_CITIES:-}
+      API_MAX_REQUESTS_PER_MINUTE: ${API_MAX_REQUESTS_PER_MINUTE:-30}
+      API_MAX_REQUESTS_PER_DAY: ${API_MAX_REQUESTS_PER_DAY:-8000}
+      TOPIC_STRATEGY: ${TOPIC_STRATEGY:-SINGLE}
+      TOPIC_PARTITIONS: ${TOPIC_PARTITIONS:-3}
+      TOPIC_REPLICATION_FACTOR: ${TOPIC_REPLICATION_FACTOR:-1}
+      RAW_TIMESTAMP_TYPE: ${RAW_TIMESTAMP_TYPE:-CreateTime}
+      NORMALIZED_TIMESTAMP_TYPE: ${NORMALIZED_TIMESTAMP_TYPE:-CreateTime}
+      DLQ_TIMESTAMP_TYPE: ${DLQ_TIMESTAMP_TYPE:-CreateTime}
+      LOG_FORMAT: ${LOG_FORMAT:-JSON}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      - "8089:8089"     # /metrics and /health
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    networks: [weather-net]
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    stop_grace_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+    networks: [weather-net]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    networks: [weather-net]
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    restart: unless-stopped
+
+networks:
+  weather-net:
+    name: weather-net
+
+volumes:
+  redpanda-data:
+  prometheus-data:
+  grafana-data:

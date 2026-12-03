@@ -1,0 +1,112 @@
+# =============================================================================
+# Weather Streaming Platform - producer configuration
+#
+# Every value can be overridden with an environment variable using the
+# ${ENV_VAR:default} syntax. Unset or empty variables fall back to the default.
+# Point CONFIG_FILE at your own copy of this file to replace it completely.
+# Two extra override mechanisms exist (see README):
+#   WEATHER_CITIES        id:name:lat:lon;id:name:lat:lon;...   (replaces the city list)
+#   KAFKA_PRODUCER_<KEY>  e.g. KAFKA_PRODUCER_LINGER_MS=5 -> producer property linger.ms=5
+# =============================================================================
+
+weather-api:
+  # Label written to the `source_api` field of every record.
+  name: open-meteo
+  # Open-Meteo forecast endpoint. Free for non-commercial use, no API key.
+  base-url: "${WEATHER_API_BASE_URL:https://api.open-meteo.com/v1/forecast}"
+  # Variables requested in the `current` block (see open-meteo.com/en/docs).
+  current-variables:
+    - temperature_2m
+    - relative_humidity_2m
+    - apparent_temperature
+    - is_day
+    - precipitation
+    - rain
+    - snowfall
+    - weather_code
+    - cloud_cover
+    - pressure_msl
+    - surface_pressure
+    - wind_speed_10m
+    - wind_direction_10m
+    - wind_gusts_10m
+  connect-timeout-ms: ${API_CONNECT_TIMEOUT_MS:5000}
+  request-timeout-ms: ${API_REQUEST_TIMEOUT_MS:10000}
+  rate-limit:
+    # Minimum spacing between requests is 60000 / this value. Open-Meteo allows 600/min.
+    max-requests-per-minute: ${API_MAX_REQUESTS_PER_MINUTE:30}
+    # Hard daily cap (UTC day). Open-Meteo's free tier allows 10000/day; stay well below.
+    max-requests-per-day: ${API_MAX_REQUESTS_PER_DAY:8000}
+  retry:
+    # Total attempts per poll, including the first one. Retries apply to timeouts,
+    # I/O errors, HTTP 429 and HTTP 5xx. Other 4xx errors are not retried.
+    max-attempts: ${API_RETRY_MAX_ATTEMPTS:4}
+    initial-backoff-ms: ${API_RETRY_INITIAL_BACKOFF_MS:1000}
+    multiplier: ${API_RETRY_MULTIPLIER:2.0}
+    max-backoff-ms: ${API_RETRY_MAX_BACKOFF_MS:30000}
+
+# `id` becomes the `city_id` field, the Kafka message key and (PER_CITY strategy)
+# part of the topic name: lower-case letters, digits and '_' only.
+cities:
+  - { id: berlin,   name: Berlin,   latitude: 52.5200, longitude: 13.4050 }
+  - { id: london,   name: London,   latitude: 51.5072, longitude: -0.1276 }
+  - { id: tokyo,    name: Tokyo,    latitude: 35.6762, longitude: 139.6503 }
+  - { id: new_york, name: New York, latitude: 40.7128, longitude: -74.0060 }
+  - { id: tehran,   name: Tehran,   latitude: 35.6892, longitude: 51.3890 }
+
+ingestion:
+  # How often the weather API is polled (all cities, sequentially). Open-Meteo's
+  # `current` data changes every 15 minutes, so polling faster than ~5 minutes
+  # only produces repeated observations.
+  poll-interval-ms: ${POLL_INTERVAL_MS:300000}
+  # Minimum spacing between two Kafka records. Independent of the poll interval:
+  # fetched observations wait in a bounded queue and are published at this pace.
+  publish-interval-ms: ${PUBLISH_INTERVAL_MS:200}
+  # true  = an unchanged observation (same API observation time) is NOT published again.
+  # false = it is published again with observation_status=REPEATED, which gives a
+  #         steadier stream for demos. Filter REPEATED in Flink if you need real observations only.
+  deduplicate-unchanged: ${DEDUPLICATE_UNCHANGED:true}
+  queue-capacity: ${QUEUE_CAPACITY:1000}
+  shutdown-timeout-ms: ${SHUTDOWN_TIMEOUT_MS:15000}
+
+kafka:
+  # Compose sets this to redpanda:9092. From the host use localhost:19092.
+  bootstrap-servers: "${KAFKA_BOOTSTRAP_SERVERS:localhost:19092}"
+  # SINGLE   -> every city goes to kafka.topics.raw
+  # PER_CITY -> one topic per city from kafka.topics.per-city-pattern
+  topic-strategy: ${TOPIC_STRATEGY:SINGLE}
+  topics:
+    raw: "${RAW_TOPIC:weather.raw}"
+    per-city-pattern: "${PER_CITY_TOPIC_PATTERN:weather.<city_id>}"
+    normalized: "${NORMALIZED_TOPIC:weather.normalized}"
+    dlq: "${DLQ_TOPIC:weather.dlq}"
+  topic-creation:
+    # Create missing topics at startup. Existing topics are never modified.
+    enabled: ${TOPIC_CREATION_ENABLED:true}
+    partitions: ${TOPIC_PARTITIONS:3}
+    # Use 3 on a multi-broker cluster. Must be <= number of brokers.
+    replication-factor: ${TOPIC_REPLICATION_FACTOR:1}
+    retention-ms: ${TOPIC_RETENTION_MS:604800000}
+    # message.timestamp.type per topic kind: CreateTime | LogAppendTime.
+    # Only applied when a topic is created; to change it later delete the topic
+    # (or `docker compose down -v`) and restart.
+    timestamp-type:
+      raw: ${RAW_TIMESTAMP_TYPE:CreateTime}
+      normalized: ${NORMALIZED_TIMESTAMP_TYPE:CreateTime}
+      dlq: ${DLQ_TIMESTAMP_TYPE:CreateTime}
+  # Passed verbatim to the KafkaProducer (string values). Override single entries
+  # with KAFKA_PRODUCER_<KEY> environment variables.
+  producer:
+    client.id: "weather-producer"
+    acks: "all"
+    enable.idempotence: "true"
+    compression.type: "lz4"
+    linger.ms: "20"
+    delivery.timeout.ms: "60000"
+    request.timeout.ms: "15000"
+    max.in.flight.requests.per.connection: "5"
+
+metrics:
+  # Prometheus scrape endpoint (also serves /health).
+  port: ${METRICS_PORT:8089}
+  path: "${METRICS_PATH:/metrics}"
